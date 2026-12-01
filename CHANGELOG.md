@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- DeepSeek Harness desktop builds (bundle id `dsh-tauri`) jump back correctly; the bundled DSH Tauri runtime is also found for approval reminders
+- An empty `bundleId` no longer overwrites a known one
+- The panel opens under the menu bar icon again instead of mid-screen on macOS 26 with a display stacked below the main one
+
 ## 0.3.21
 
 - The whole interface is localized: English by default, Chinese when the system language is Chinese

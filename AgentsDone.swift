@@ -125,7 +125,7 @@ final class Store: ObservableObject {
             sessions[i].detail = ev.detail ?? sessions[i].detail
             sessions[i].host = host
             sessions[i].cwd = cwd.isEmpty ? sessions[i].cwd : cwd
-            if let b = ev.bundleId { sessions[i].bundleId = b }
+            if let b = ev.bundleId, !b.isEmpty { sessions[i].bundleId = b }
             if let t = ev.tty { sessions[i].tty = t }
             if let ti = title { sessions[i].title = ti }
         } else {
@@ -668,12 +668,12 @@ final class DSHWatcher {
         let detail = reason.isEmpty ? p + L.t("：", ": ") + tool : p + L.t("：", ": ") + tool + " · " + reason
                 emit(HookEvent(agent: "dsh", kind: "needs", sessionId: sid, cwd: cwd,
                                project: project, title: title,
-                               detail: String(detail.prefix(80)), host: "DeepSeek Harness", bundleId: ""))
+                               detail: String(detail.prefix(80)), host: "DeepSeek Harness", bundleId: "com.deepseek.dsh"))
             case "approval/decided":
                 // 批了/拒了都算继续（拒绝后通常跟着 turn/end，缓存那边会给 done）
                 emit(HookEvent(agent: "dsh", kind: "working", sessionId: sid, cwd: cwd,
                                project: project, title: title, detail: "",
-                               host: "DeepSeek Harness", bundleId: ""))
+                               host: "DeepSeek Harness", bundleId: "com.deepseek.dsh"))
             default:
                 break
             }
@@ -785,6 +785,8 @@ enum DSHLogReader {
         if let p = usable(ConfigStore.load().dshNode) { return p }
         let home = NSHomeDirectory()
         let candidates = [
+            "/Applications/DSH Tauri.app/Contents/Resources/runtime/darwin-arm64/DSH Tauri.app/Contents/MacOS/DSH Tauri",
+            home + "/Applications/DSH Tauri.app/Contents/Resources/runtime/darwin-arm64/DSH Tauri.app/Contents/MacOS/DSH Tauri",
             "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness",
             home + "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness",
         ]
@@ -2711,26 +2713,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let p = popover, p.isShown {
             p.performClose(nil); popover = nil; return
         }
+        guard let button = statusItem?.button else { return }
         let p = NSPopover()
         p.behavior = .transient
+        p.animates = false
         p.contentViewController = NSHostingController(rootView: PanelView(
             store: store,
             onJump: { [weak self] s in self?.jump(to: s) },
             onClear: { [weak self] in self?.store.clearDone() },
             onMute: { [weak self] in self?.store.muted.toggle() }
         ))
-        p.show(relativeTo: statusItem.button!.bounds, of: statusItem.button!, preferredEdge: .minY)
-        popover = p
         NSApp.activate(ignoringOtherApps: true)
+        p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover = p
+        positionPopover(p)
+        // AppKit 在 show 之后可能还会按自己的判断归位一次，稍后再贴一次
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self, weak p] in
+            guard let self, let p, p.isShown else { return }
+            self.positionPopover(p)
+        }
+    }
+
+    /// macOS 26 + 多屏时 NSPopover 常把面板丢到屏幕中部；显示后按状态栏按钮的屏幕坐标贴回菜单栏下方
+    func positionPopover(_ p: NSPopover) {
+        guard let button = statusItem?.button,
+              let pw = p.contentViewController?.view.window else { return }
+        // 新版菜单栏下 button.window 可能为空，退回鼠标位置（用户刚点在图标上）
+        let anchor: NSRect
+        if let win = button.window {
+            anchor = win.convertToScreen(button.convert(button.bounds, to: nil))
+        } else {
+            let m = NSEvent.mouseLocation
+            anchor = NSRect(x: m.x, y: m.y, width: 1, height: 1)
+        }
+        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: anchor.midX, y: anchor.midY)) }
+            ?? button.window?.screen ?? NSScreen.main
+        var f = pw.frame
+        if let vf = screen?.visibleFrame, f.width > 0 {
+            f.origin.x = min(max(anchor.midX - f.width / 2, vf.minX + 8), vf.maxX - f.width - 8)
+            f.origin.y = anchor.minY - f.height - 6
+            if f.origin.y < vf.minY + 8 { f.origin.y = vf.minY + 8 }
+            pw.setFrameOrigin(f.origin)
+        }
     }
 
     func jump(to s: Session) {
         store.ack(s.id)
         popover?.performClose(nil); popover = nil
-        guard let bid = s.bundleId, !bid.isEmpty,
-              let app = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first
-        else { return }
-        app.activate(options: [.activateAllWindows])
+        let candidateBids: [String]
+        if s.agent == "dsh" || s.bundleId == "com.deepseek.dsh" {
+            candidateBids = ["dsh-tauri", "com.deepseek.dsh", "com.deepseek.harness"]
+        } else if let bid = s.bundleId, !bid.isEmpty {
+            candidateBids = [bid]
+        } else {
+            return
+        }
+        let matchingApps = candidateBids.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+        guard let app = matchingApps.first(where: { $0.activationPolicy == .regular }) ?? matchingApps.first else { return }
+        let bid = app.bundleIdentifier ?? candidateBids[0]
+        app.unhide()
+        app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
         let vscodeLike = ["com.microsoft.VSCode", "com.googlecode.iterm2", "com.apple.Terminal",
                           "dev.warp.Warp-Stable", "com.mitchellh.ghostty"]
         if vscodeLike.contains(bid), !s.cwd.isEmpty,
@@ -2738,6 +2780,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.open([URL(fileURLWithPath: s.cwd)],
                                     withApplicationAt: appURL,
                                     configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+        } else if let appURL = app.bundleURL {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { _, _ in }
         }
     }
 }
