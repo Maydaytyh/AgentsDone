@@ -4,7 +4,9 @@
 
 - DeepSeek Harness desktop builds (bundle id `dsh-tauri`) jump back correctly; the bundled DSH Tauri runtime is also found for approval reminders
 - An empty `bundleId` no longer overwrites a known one
-- The panel opens under the menu bar icon again instead of mid-screen on macOS 26 with a display stacked below the main one
+- `CodexWatcher` adds a lightweight 1.5s polling fallback alongside `FSEventStream` so long-lived appended Codex Desktop logs are never missed
+- The panel follows the screen where the cursor is (fixing stacked multi-display placement on macOS 26 so clicking on a secondary display no longer jumps to the main display)
+- UI & product polish: native app icons for installed agents (with monogram fallback), Action Needed / Running section grouping, inline single-item dismiss, pulsing running indicator, muted/snoozed banner, Markdown preview cleanup, and `.regularMaterial` panel & pill styling
 
 ## 0.3.21
 
